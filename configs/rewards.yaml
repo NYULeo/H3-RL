@@ -1,0 +1,52 @@
+# Task reward for Flow-GRPO (--custom-rm-args). Read by h3miles.rewards.miles_rm and h3miles.advantages.
+#
+# Each component returns a score in roughly [0, 1] (higher is better); `total` is their weighted mean over the
+# components that could be computed for the sample (a sample without masks has no hand-region term, ...).
+
+weights:
+  geometry: 1.0     # depth / optical flow / edges of the output vs the white-model render (copy-paste, pose drift)
+  appearance: 1.0   # per-region DINOv2 match to the right references, penalty for the wrong ones (crosstalk)
+  leakage: 1.0      # gray, untextured, flat-shaded object regions (white-model leakage)
+  quality: 0.0      # optional external video-quality callable
+  vlm: 0.0          # optional VLM judge behind an OpenAI-compatible endpoint
+
+backends: real      # "stub": weight-free stand-ins, for smoke runs only
+frame_stride: 4
+max_frames: 16
+resize_short_side: 256
+
+geometry:
+  depth_model: depth-anything/Depth-Anything-V2-Small-hf
+  flow_model: raft_small
+  depth_weight: 1.0
+  flow_weight: 1.0
+  edge_weight: 0.5
+
+appearance:
+  feature_model: facebook/dinov2-small
+  view_temperature: 0.1
+  crosstalk_weight: 0.5
+  hand_weight: 0.5
+
+leakage:
+  saturation_weight: 1.0
+  shading_weight: 1.0
+  texture_weight: 1.0
+
+quality:
+  callable: null    # e.g. my_rewards.videoalign:score  ((T,3,H,W) frames in [0,1], caption) -> float
+
+vlm:
+  endpoint: null    # e.g. http://localhost:8000/v1/chat/completions (vLLM); key from $H3MILES_VLM_API_KEY
+  model: Qwen/Qwen2.5-VL-72B-Instruct
+  num_frames: 6
+
+# miles reserves its colocated reward slots for built-in rewards, so these actors run on CPU next to the colocated
+# train/rollout GPUs. With spare GPUs outside the placement group, set gpus_per_worker (e.g. 0.25) instead.
+pool:
+  num_workers: 16
+  gpus_per_worker: 0.0
+  batch_size: 1
+  cpu_threads_per_worker: 4
+
+advantage_clip: 5.0   # pairwise advantages are clipped to +-this

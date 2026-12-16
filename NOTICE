@@ -1,0 +1,21 @@
+h3miles trains adapters for MiniMax-H3 on miles_diffusion. The code in this repository is offered under the Apache License 2.0
+(see pyproject.toml); the MiniMax-H3 weights it loads, and everything trained from them, are not.
+
+MiniMax-H3 is governed by the MiniMax H3 Community License Agreement
+(https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE). Among other terms, at the time of writing:
+
+* the grant covers the world except the European Union, the United Kingdom, the Republic of Korea and the
+  United States;
+* LoRA adapters and any other fine-tuned weights are Model Derivatives under that license;
+* the model and its outputs - which include the rollouts and DPO losers this repository generates - may not be
+  used to improve any AI model other than MiniMax-H3 or its Model Derivatives;
+* commercial products above 20 million USD yearly revenue need MiniMax's written authorization, and commercial
+  products must display "MiniMax H3".
+
+This summary is not legal advice; read the license itself.
+
+The text conditioner (Qwen3-VL-32B weights) is Apache-2.0. Reward backends download their own models (Depth
+Anything V2, RAFT via torchvision, DINOv2), each under its own license.
+
+miles_diffusion (radixark/miles_diffusion) and sglang-miles are installed separately and keep their own licenses;
+h3miles imports them and copies none of their code.

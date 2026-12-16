@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "h3miles"
+version = "0.1.0"
+description = "Multi-view reference SFT, Flow-DPO and Flow-GRPO for MiniMax H3 Ref2VA, as miles_diffusion plug-ins"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+# miles_diffusion (and its torch / sglang-miles / diffusers pins) is installed separately: see the README.
+dependencies = ["numpy", "pillow", "pyyaml", "av"]
+
+[project.optional-dependencies]
+rewards = ["torchvision", "transformers", "requests"]
+dev = ["pytest", "ruff"]
+
+[tool.setuptools.packages.find]
+include = ["h3miles*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E731"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["h3miles"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
