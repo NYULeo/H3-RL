@@ -42,6 +42,10 @@ class ScriptArgs(U.ExecuteTrainConfig):
     eval_size: int = 16
     save_interval: int = 5
     num_nodes: int = 2
+    num_gpus_per_node: int = 8
+    # fp32 is miles' default; on 2 GPUs an fp32 master copy of the 31B DiT does not fit (miles' 2-GPU H3 recipe: bf16)
+    fsdp_master_dtype: str = "fp32"
+    fsdp_reduce_dtype: str = "fp32"
     wandb_project: str = "h3miles-grpo"
     extra_args: str = ""
 
@@ -62,7 +66,9 @@ def build(args: ScriptArgs, run_name: str = "") -> tuple[str, str]:
         raise SystemExit("--data-dir is required (the output folder of h3miles.data.convert)")
     g = common.grid(args.data_dir)
     run_name = run_name or f"h3miles_grpo_{U.create_run_id()}"
-    num_gpus = args.num_nodes * 8
+    num_gpus = args.num_nodes * args.num_gpus_per_node
+    if num_gpus < 2 or num_gpus % 2:
+        raise SystemExit("Ref2VA engines run tensor-parallel over 2 GPUs: use an even number of GPUs, at least 2")
 
     ckpt_args = (
         common.checkpoint_args() + f"--save {args.output_dir}/{run_name}/ckpt --save-interval {args.save_interval} "
@@ -122,11 +128,12 @@ def build(args: ScriptArgs, run_name: str = "") -> tuple[str, str]:
     )
     train_backend_args = (
         "--train-backend fsdp --diffusion-forward-dtype bf16 --fsdp-attention-backend _flash_4 "
+        f"--fsdp-master-dtype {args.fsdp_master_dtype} --fsdp-reduce-dtype {args.fsdp_reduce_dtype} "
         f"--dp-replicate-size {args.num_nodes} --gradient-checkpointing "
     )
     misc_args = (
-        f"--actor-num-nodes {args.num_nodes} --actor-num-gpus-per-node 8 "
-        f"--rollout-num-gpus {num_gpus} --rollout-num-gpus-per-engine 2 --num-gpus-per-node 8 "
+        f"--actor-num-nodes {args.num_nodes} --actor-num-gpus-per-node {args.num_gpus_per_node} "
+        f"--rollout-num-gpus {num_gpus} --rollout-num-gpus-per-engine 2 --num-gpus-per-node {args.num_gpus_per_node} "
         "--colocate --deterministic-mode "
         "--rollout-health-check-interval 60 --miles-router-health-check-failure-threshold 30 "
     )
@@ -139,7 +146,9 @@ def build(args: ScriptArgs, run_name: str = "") -> tuple[str, str]:
 
 def execute(args: ScriptArgs) -> None:
     _, train_args = build(args)
-    U.execute_train(train_args=train_args, num_gpus_per_node=8, config=args, extra_env_vars=common.env())
+    U.execute_train(
+        train_args=train_args, num_gpus_per_node=args.num_gpus_per_node, config=args, extra_env_vars=common.env()
+    )
 
 
 @U.dataclass_cli

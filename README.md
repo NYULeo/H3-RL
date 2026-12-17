@@ -153,12 +153,16 @@ python -m h3miles.tools.synthetic --out /abs/data/synthetic --num 64
 python -m h3miles.data.convert --manifest /abs/data/synthetic/manifest.jsonl --out /abs/data/h3_syn \
     --height 384 --width 672 --num-frames 124 --variants 1
 
-python recipes/grpo_trial.py --data-dir /abs/data/h3_syn --output-dir /abs/runs/trial             # 1 node, 8 GPUs
-python recipes/grpo_trial.py --data-dir /abs/data/h3_syn --output-dir /abs/runs/trial --num-nodes 2
+python recipes/grpo_trial.py --data-dir /abs/data/h3_syn --output-dir /abs/runs/trial --num-gpus-per-node 2  # 2 GPUs
+python recipes/grpo_trial.py --data-dir /abs/data/h3_syn --output-dir /abs/runs/trial                         # 8 GPUs
+python recipes/grpo_trial.py --data-dir /abs/data/h3_syn --output-dir /abs/runs/trial --num-nodes 2           # 16 GPUs
 ```
 
-`recipes/grpo_trial.py` is the GRPO recipe with its production shapes untouched (32 prompts × 8 rollouts, 10 steps,
-SDE window, LoRA, TP-2 engines, colocated) for 6 steps, without eval, and with:
+`recipes/grpo_trial.py` is the GRPO recipe with its per-request shapes untouched (canvas, frames, references,
+groups of 8, 10 steps, SDE window, LoRA, TP-2 engines with 2 requests in flight, colocated) for 4 steps, without
+eval. The batch is the production 32 prompts from 16 GPUs up and 2 prompts per engine below (16 videos per engine
+and step, the size of miles' own 2-GPU H3 recipe); on 2 GPUs the FSDP master copy and gradient reduce are bf16, as in
+that recipe, because an fp32 copy of the 31B DiT does not fit. It adds:
 
 * miles' dashboard on (`--use-miles-dashboard`): every Timer phase of the rollout manager and the train ranks, each
   sample's generate / deserialize / reward span, and NVML utilization, memory and power of the first node's GPUs;
@@ -201,7 +205,7 @@ or pin an `sglang-miles` commit that matches your miles commit.
 
 ## What has been tested, and what has not
 
-`pytest` (36 tests, CPU) runs against the real miles and sglang-miles code, not mocks of it:
+`pytest` (37 tests, CPU) runs against the real miles and sglang-miles code, not mocks of it:
 
 * all four recipe command lines (SFT, DPO, GRPO, the profiled trial) go through miles' `load_fsdp_args` → `set_default_diffusion_args` →
   `miles_validate_args` with the real configs (only the output store and the `_flash_4` attention backend, which

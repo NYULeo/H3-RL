@@ -4,6 +4,7 @@ __pycache__/
 .ruff_cache/
 .DS_Store
 .env
+# run outputs and datasets at the repo root only: an unanchored `data/` would also hide the h3miles/data package
 /runs/
 /logs/
 /data/

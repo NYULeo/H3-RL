@@ -160,13 +160,34 @@ def test_grpo_trial_recipe(monkeypatch, data_dir, tmp_path):
     env = out["extra_env_vars"]
     profile = Path(env["MILES_METRICS_JSONL"]).parent
     trial = json.loads((profile / "trial.json").read_text())
-    assert trial["videos_per_step"] == 32 * 8 and trial["num_gpus"] == 8 and trial["warmup_steps"] == 1
+    assert trial["videos_per_step"] == 8 * 8 and trial["num_gpus"] == 8 and trial["warmup_steps"] == 1
     args = parse(monkeypatch, without_gpu_only_flags(out["train_args"]))
     assert args.use_miles_dashboard and args.miles_dashboard_workspace == str(profile / "dashboard")
-    assert args.num_rollout == 6 and not args.eval_interval
+    assert args.num_rollout == 4 and not args.eval_interval
     assert not args.deterministic_mode and args.actor_num_nodes == 1 and args.rollout_num_gpus == 8
-    # production shapes are untouched
-    assert (args.rollout_batch_size, args.n_samples_per_prompt, args.diffusion_num_steps) == (32, 8, 10)
+    # per-request shapes are the production ones; below 16 GPUs the batch is 2 prompts per engine
+    assert (args.rollout_batch_size, args.n_samples_per_prompt, args.diffusion_num_steps) == (8, 8, 10)
+    assert args.fsdp_master_dtype == "fp32"
     import yaml
 
     assert yaml.safe_load(Path(args.custom_rm_args).read_text())["backends"] == "stub"
+
+
+def test_grpo_trial_on_two_gpus(monkeypatch, data_dir, tmp_path):
+    """One TP-2 engine colocated with 2 FSDP ranks: the layout of miles' 2-GPU H3 recipe."""
+    out = run_recipe(
+        monkeypatch, "grpo_trial", data_dir=str(data_dir), output_dir=str(tmp_path / "runs"), num_gpus_per_node=2
+    )
+    assert out["num_gpus_per_node"] == 2
+    args = parse(monkeypatch, without_gpu_only_flags(out["train_args"]))
+    assert (args.actor_num_gpus_per_node, args.rollout_num_gpus, args.rollout_num_gpus_per_engine) == (2, 2, 2)
+    assert args.num_gpus_per_node == 2 and args.colocate and args.sglang_tp_size == 2
+    assert (args.fsdp_master_dtype, args.fsdp_reduce_dtype) == ("bf16", "bf16")
+    assert args.rollout_batch_size * args.n_samples_per_prompt == 16
+    trial = json.loads((Path(out["extra_env_vars"]["MILES_METRICS_JSONL"]).parent / "trial.json").read_text())
+    assert trial["engines"] == 1 and trial["videos_per_step"] == 16
+
+    with pytest.raises(SystemExit, match="even number of GPUs"):
+        run_recipe(
+            monkeypatch, "grpo_trial", data_dir=str(data_dir), output_dir=str(tmp_path / "r"), num_gpus_per_node=1
+        )
