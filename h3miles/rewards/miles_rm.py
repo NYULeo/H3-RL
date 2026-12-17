@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from functools import lru_cache
 
 import torch
@@ -51,12 +52,17 @@ class TaskRewardActor:
         return load_aux(json.loads(meta_json))
 
     def score_one(self, visual, payload: dict) -> dict[str, float]:
+        t0 = time.perf_counter()
         frames = downscale_frames(generated_frames(visual), self.cfg.resize_short_side)
         meta = payload["meta"]
         aux = self._aux(json.dumps(meta, sort_keys=True))
         aux = fit_aux(aux, frames.shape[0], tuple(frames.shape[-2:]))
         idx = frame_indices(frames.shape[0], self.cfg.frame_stride, self.cfg.max_frames)
-        return self.reward(RewardContext(aux, frames, idx)).flat()
+        t1 = time.perf_counter()
+        out = self.reward(RewardContext(aux, frames, idx)).flat()
+        out["time_prepare"] = t1 - t0  # decode + load / fit the render, masks, depth (cached per sample)
+        out["time_score"] = time.perf_counter() - t0
+        return out
 
     def score_batch(self, outputs, prompts: list[str]) -> list[dict[str, float]]:
         results = []

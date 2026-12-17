@@ -56,11 +56,12 @@ def _eval_slice(data_dir: str, size: int) -> str:
     return str(out)
 
 
-def execute(args: ScriptArgs) -> None:
+def build(args: ScriptArgs, run_name: str = "") -> tuple[str, str]:
+    """``(run_name, train_args)``; ``recipes/grpo_trial.py`` builds on it."""
     if not args.data_dir:
         raise SystemExit("--data-dir is required (the output folder of h3miles.data.convert)")
     g = common.grid(args.data_dir)
-    run_name = f"h3miles_grpo_{U.create_run_id()}"
+    run_name = run_name or f"h3miles_grpo_{U.create_run_id()}"
     num_gpus = args.num_nodes * 8
 
     ckpt_args = (
@@ -129,16 +130,16 @@ def execute(args: ScriptArgs) -> None:
         "--colocate --deterministic-mode "
         "--rollout-health-check-interval 60 --miles-router-health-check-failure-threshold 30 "
     )
-
-    U.execute_train(
-        train_args=(
-            f"{ckpt_args} {rollout_args} {diffusion_args} {eval_args} {grpo_args} {optimizer_args} {lora} "
-            f"{reward_args} {wandb_args} {sglang_args} {train_backend_args} {misc_args} {args.extra_args}"
-        ),
-        num_gpus_per_node=8,
-        config=args,
-        extra_env_vars=common.env(),
+    train_args = (
+        f"{ckpt_args} {rollout_args} {diffusion_args} {eval_args} {grpo_args} {optimizer_args} {lora} "
+        f"{reward_args} {wandb_args} {sglang_args} {train_backend_args} {misc_args} {args.extra_args}"
     )
+    return run_name, train_args
+
+
+def execute(args: ScriptArgs) -> None:
+    _, train_args = build(args)
+    U.execute_train(train_args=train_args, num_gpus_per_node=8, config=args, extra_env_vars=common.env())
 
 
 @U.dataclass_cli

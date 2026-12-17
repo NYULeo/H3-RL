@@ -134,7 +134,13 @@ def test_composite_weights_and_nan():
     comp = CompositeReward({"geometry": 1.0, "vlm": 1.0}, fns)
     res = comp(None)
     assert res.total == 0.8  # a failed judge drops out instead of poisoning the total
-    assert res.flat() == {"total": 0.8, "geometry": 0.8, "vlm": res.flat()["vlm"]}
+    flat = res.flat()
+    assert {k: v for k, v in flat.items() if not k.startswith("time_")} == {
+        "total": 0.8,
+        "geometry": 0.8,
+        "vlm": flat["vlm"],
+    }
+    assert set(flat) >= {"time_geometry", "time_vlm"} and flat["time_geometry"] >= 0  # per-component wall time
 
 
 def test_pearson_masked():

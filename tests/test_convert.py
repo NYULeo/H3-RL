@@ -156,3 +156,32 @@ def test_the_compat_wrapper_only_steps_in_on_the_known_mismatch(converted, monke
     compat.patch_reference_request()
     with pytest.raises(AttributeError, match="something else"):
         ref2va._reference_request(sample, clip, 7)
+
+
+def test_synthetic_manifest_converts(tmp_path):
+    from h3miles.data.convert import convert
+    from h3miles.tools import synthetic
+
+    assert (
+        synthetic.main(
+            [
+                "--out",
+                str(tmp_path / "raw"),
+                "--num",
+                "2",
+                "--height",
+                "288",
+                "--width",
+                "512",
+                "--num-frames",
+                "107",
+                "--ref-short-edge",
+                "256",
+            ]
+        )
+        == 0
+    )
+    index = convert(str(tmp_path / "raw" / "manifest.jsonl"), str(tmp_path / "h3"), 288, 512, 107, variants=1)
+    assert index["counts"] == {"sft": 2, "grpo": 2, "eval": 0}
+    row = read_rows(tmp_path / "h3" / "grpo.jsonl")[0]
+    assert row["metadata"]["h3miles"]["condition_roles"].count("object") == 3

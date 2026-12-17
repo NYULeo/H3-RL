@@ -8,6 +8,7 @@ appearance alone by a pasted reference (geometry catches it), leakage alone by c
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -51,8 +52,11 @@ class CompositeReward:
     def __call__(self, ctx: RewardContext) -> RewardResult:
         details, components = {}, {}
         for name in self.weights:
+            t0 = time.perf_counter()
             out = self.fns[name](ctx)
             details.update(out)
+            # wall seconds per component: logged next to the scores, read by h3miles.tools.profile_report
+            details[f"time/{name}"] = time.perf_counter() - t0
             components[name] = out[name]
         valid = {k: v for k, v in components.items() if not math.isnan(v)}
         total_w = sum(self.weights[k] for k in valid)

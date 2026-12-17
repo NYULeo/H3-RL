@@ -2,12 +2,11 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
-runs/
-logs/
-data/
+.DS_Store
+.env
+/runs/
+/logs/
+/data/
 .sft_cache/
 .dpo_cache/
 *.mp4
-.DS_Store
-__pycache__/
-.env

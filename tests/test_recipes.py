@@ -146,3 +146,27 @@ def test_grpo_recipe(monkeypatch, data_dir, adapter):
     )
     args = parse(monkeypatch, without_gpu_only_flags(kl["train_args"]))
     assert args.ref_mode == "ref" and args.custom_reward_post_process_path is None
+
+
+def test_grpo_trial_recipe(monkeypatch, data_dir, tmp_path):
+    out = run_recipe(
+        monkeypatch,
+        "grpo_trial",
+        data_dir=str(data_dir),
+        output_dir=str(tmp_path / "runs"),
+        reward="stub",
+        deterministic=False,
+    )
+    env = out["extra_env_vars"]
+    profile = Path(env["MILES_METRICS_JSONL"]).parent
+    trial = json.loads((profile / "trial.json").read_text())
+    assert trial["videos_per_step"] == 32 * 8 and trial["num_gpus"] == 8 and trial["warmup_steps"] == 1
+    args = parse(monkeypatch, without_gpu_only_flags(out["train_args"]))
+    assert args.use_miles_dashboard and args.miles_dashboard_workspace == str(profile / "dashboard")
+    assert args.num_rollout == 6 and not args.eval_interval
+    assert not args.deterministic_mode and args.actor_num_nodes == 1 and args.rollout_num_gpus == 8
+    # production shapes are untouched
+    assert (args.rollout_batch_size, args.n_samples_per_prompt, args.diffusion_num_steps) == (32, 8, 10)
+    import yaml
+
+    assert yaml.safe_load(Path(args.custom_rm_args).read_text())["backends"] == "stub"

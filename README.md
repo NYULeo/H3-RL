@@ -145,6 +145,38 @@ where layout and materials are decided, as the plan recommends — and:
 
 `scripts/run_pipeline.sh` chains everything (data, three stages, exports, final renders).
 
+## A profiled GRPO trial
+
+```bash
+# no real data yet? a synthetic set with the production request shapes (canvas, frames, 3 + 3 views + panorama)
+python -m h3miles.tools.synthetic --out /abs/data/synthetic --num 64
+python -m h3miles.data.convert --manifest /abs/data/synthetic/manifest.jsonl --out /abs/data/h3_syn \
+    --height 384 --width 672 --num-frames 124 --variants 1
+
+python recipes/grpo_trial.py --data-dir /abs/data/h3_syn --output-dir /abs/runs/trial             # 1 node, 8 GPUs
+python recipes/grpo_trial.py --data-dir /abs/data/h3_syn --output-dir /abs/runs/trial --num-nodes 2
+```
+
+`recipes/grpo_trial.py` is the GRPO recipe with its production shapes untouched (32 prompts × 8 rollouts, 10 steps,
+SDE window, LoRA, TP-2 engines, colocated) for 6 steps, without eval, and with:
+
+* miles' dashboard on (`--use-miles-dashboard`): every Timer phase of the rollout manager and the train ranks, each
+  sample's generate / deserialize / reward span, and NVML utilization, memory and power of the first node's GPUs;
+* every metric miles logs mirrored to `metrics.jsonl` (`MILES_METRICS_JSONL`), including `perf/*` and the reward's
+  per-component wall times (`rollout/reward/time_*`);
+* at the end, even after a failure, `h3miles.tools.profile_report` writes into `<output-dir>/<run>/profile/`:
+  `report.md` (step wall time, throughput and projected hours for 80 steps, seconds per step per phase, GPU
+  utilization during rollout / training / weight sync, peak memory, per-sample generate and reward latency, how many
+  of the engines' request slots were busy, reward cost per component), `report.json`, and miles' interactive
+  `timeline.html`.
+
+Step 0 (engine start-up, first weight sync, allocator warm-up) is left out of the numbers (`--warmup-steps`).
+`--reward stub` swaps the reward models for weight-free stand-ins to separate their cost from the rest;
+`--no-deterministic` drops `--deterministic-mode` to see what it costs. While the trial runs,
+`python -m miles.dashboard.viewer --workspace <profile>/dashboard --serve --port 8000` shows the timeline live.
+For kernel-level traces of the slowest phase, run that phase under `nsys` or the PyTorch profiler; miles has no
+profiler switch of its own.
+
 ## Inspecting a checkpoint
 
 ```bash
@@ -169,9 +201,9 @@ or pin an `sglang-miles` commit that matches your miles commit.
 
 ## What has been tested, and what has not
 
-`pytest` (31 tests, CPU) runs against the real miles and sglang-miles code, not mocks of it:
+`pytest` (36 tests, CPU) runs against the real miles and sglang-miles code, not mocks of it:
 
-* all three recipe command lines go through miles' `load_fsdp_args` → `set_default_diffusion_args` →
+* all four recipe command lines (SFT, DPO, GRPO, the profiled trial) go through miles' `load_fsdp_args` → `set_default_diffusion_args` →
   `miles_validate_args` with the real configs (only the output store and the `_flash_4` attention backend, which
   need a GPU image, are left out of the GRPO line);
 * the DPO prepare hook, `H3DPOTrainPipelineConfig` on top of miles' real `H3TrainPipelineConfig.compute_noise_pred`
@@ -181,7 +213,8 @@ or pin an `sglang-miles` commit that matches your miles commit.
   planning (which probes every condition file);
 * `task_rm` through a real Ray `AsyncRewardActorPool`, the pairwise post-process, the DPO rollout and its cache
   keys, the LoRA conversions (a DCP checkpoint → PEFT adapter loaded by `PeftModel`, → diffusers file), and the
-  loser builder's loop with a stand-in renderer. Without miles installed, the 16 pure tests run and the rest skip.
+  loser builder's loop with a stand-in renderer, the synthetic data generator, and the profile report (including
+  miles' timeline viewer) on hand-made dashboard files.
 
 **Not run**: anything on GPUs, anything with the H3 weights, an actual miles job (SFT, DPO or GRPO), SGLang engines,
 the diffusers renderer, and the real reward backends (the tests use weight-free stand-ins). Expect to tune memory
@@ -195,9 +228,9 @@ h3miles/
   data/       manifest, grid-exact media, prompts, augmentation, convert
   dpo/        loss (custom loss hooks), config (H3 member loop), rollout, cache keys, losers
   rewards/    geometry / appearance / leakage / panorama / VLM, composite, miles_rm (Ray pool), config
-  tools/      lora (PEFT + diffusers), render (diffusers H3 pipeline)
+  tools/      lora (PEFT + diffusers), render (diffusers H3 pipeline), synthetic (trial data), profile_report
   advantages.py  encode.py  compat.py  typed_yaml.py
-recipes/      sft_ref2va.py, dpo_ref2va.py, grpo_ref2va.py (miles execute_train launchers)
+recipes/      sft_ref2va.py, dpo_ref2va.py, grpo_ref2va.py, grpo_trial.py (miles execute_train launchers)
 configs/      rewards.yaml
 scripts/      run_pipeline.sh
 tests/
