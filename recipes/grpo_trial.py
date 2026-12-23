@@ -122,6 +122,9 @@ def execute(args: ScriptArgs) -> None:
 
 @U.dataclass_cli
 def main(args: ScriptArgs) -> None:
+    common.preflight(args.output_store, args.attention_backend)
+    if args.reward == "task":
+        common.preflight_rewards(args.rewards)
     execute(args)
 
 

@@ -23,6 +23,7 @@ from miles.utils.http_utils import get_host_info
 @dataclass
 class ScriptArgs(U.ExecuteTrainConfig):
     data_dir: str = ""
+    run_name: str = ""  # a fixed name makes the run resumable: the same command continues from its last checkpoint
     init_adapter: str = ""  # PEFT dir of the SFT or DPO stage; empty = start from the base model
     rewards: str = str(common.REPO / "configs" / "rewards.yaml")
     pairwise: bool = True
@@ -46,6 +47,18 @@ class ScriptArgs(U.ExecuteTrainConfig):
     # fp32 is miles' default; on 2 GPUs an fp32 master copy of the 31B DiT does not fit (miles' 2-GPU H3 recipe: bf16)
     fsdp_master_dtype: str = "fp32"
     fsdp_reduce_dtype: str = "fp32"
+    # rollout tensors through Mooncake instead of Ray's object store (miles' multi-node H3 recipe; its 2-GPU one: off)
+    output_store: bool = True
+    # rdma needs working RDMA NICs on every node; tcp is slower but works anywhere (a pod whose HCAs fail handshakes
+    # ends reads with Mooncake LEASE_EXPIRE)
+    output_store_protocol: str = "rdma"
+    attention_backend: str = "_flash_4"  # FSDP side; "" keeps diffusers' default
+    # keep the engines' Qwen3-VL text encoder (25 GB) in host memory between uses: on 80 GB GPUs it does not fit next
+    # to a TP-2 half of the DiT and the Ref2VA activations (ref video + target video + 7 images)
+    offload_text_encoder: bool = True
+    # each training sample's ~18k tokens split over this many GPUs (Ulysses); the FSDP shard of the DiT is unchanged.
+    # 1 runs out of memory in the first backward on 80 GB GPUs; 2 peaked at 60 GB allocated on 2 H800s
+    sequence_parallel_size: int = 2
     wandb_project: str = "h3miles-grpo"
     extra_args: str = ""
 
@@ -65,13 +78,16 @@ def build(args: ScriptArgs, run_name: str = "") -> tuple[str, str]:
     if not args.data_dir:
         raise SystemExit("--data-dir is required (the output folder of h3miles.data.convert)")
     g = common.grid(args.data_dir)
-    run_name = run_name or f"h3miles_grpo_{U.create_run_id()}"
+    run_name = run_name or args.run_name or f"h3miles_grpo_{U.create_run_id()}"
     num_gpus = args.num_nodes * args.num_gpus_per_node
     if num_gpus < 2 or num_gpus % 2:
         raise SystemExit("Ref2VA engines run tensor-parallel over 2 GPUs: use an even number of GPUs, at least 2")
 
+    ckpt_dir = f"{args.output_dir}/{run_name}/ckpt"
     ckpt_args = (
-        common.checkpoint_args() + f"--save {args.output_dir}/{run_name}/ckpt --save-interval {args.save_interval} "
+        common.checkpoint_args()
+        + f"--save {ckpt_dir} --save-interval {args.save_interval} "
+        + common.resume_args(ckpt_dir)
     )
     rollout_args = (
         "--rollout-function-path miles.rollout.sglang_diffusion_rollout.generate_rollout "
@@ -123,13 +139,23 @@ def build(args: ScriptArgs, run_name: str = "") -> tuple[str, str]:
         "--sglang-lora-merge-mode dynamic "
         "--sglang-tp-size 2 --sglang-sp-degree 1 --sglang-ulysses-degree 1 --sglang-ring-degree 1 "
         "--sglang-dit-precision bf16 --update-weight-buffer-size 2147483648 "
-        f"--use-output-store --output-store-mooncake-master {get_host_info()[1]}:50071 "
         "--rollout-video-dtype uint8 "
     )
+    if args.offload_text_encoder:
+        # not --sglang-text-encoder-cpu-offload: miles forwards every --sglang-* field, and sglang reads the forwarded
+        # empty --cpu-offload-components as an explicit "keep every component resident", which overrides that flag
+        sglang_args += "--sglang-cpu-offload-components text_encoder "
+    if args.output_store:
+        sglang_args += (
+            f"--use-output-store --output-store-mooncake-master {get_host_info()[1]}:50071 "
+            f"--output-store-protocol {args.output_store_protocol} "
+        )
+    attention = f"--fsdp-attention-backend {args.attention_backend} " if args.attention_backend else ""
     train_backend_args = (
-        "--train-backend fsdp --diffusion-forward-dtype bf16 --fsdp-attention-backend _flash_4 "
+        f"--train-backend fsdp --diffusion-forward-dtype bf16 {attention}"
         f"--fsdp-master-dtype {args.fsdp_master_dtype} --fsdp-reduce-dtype {args.fsdp_reduce_dtype} "
         f"--dp-replicate-size {args.num_nodes} --gradient-checkpointing "
+        f"--sequence-parallel-size {args.sequence_parallel_size} "
     )
     misc_args = (
         f"--actor-num-nodes {args.num_nodes} --actor-num-gpus-per-node {args.num_gpus_per_node} "
@@ -145,14 +171,23 @@ def build(args: ScriptArgs, run_name: str = "") -> tuple[str, str]:
 
 
 def execute(args: ScriptArgs) -> None:
-    _, train_args = build(args)
+    run_name, train_args = build(args)
+    run_dir = Path(args.output_dir).resolve() / run_name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    print(f"run: {run_dir}\nwatch it: python -m h3miles.tools.progress {run_dir}", flush=True)
     U.execute_train(
-        train_args=train_args, num_gpus_per_node=args.num_gpus_per_node, config=args, extra_env_vars=common.env()
+        train_args=train_args,
+        num_gpus_per_node=args.num_gpus_per_node,
+        config=args,
+        # every metric miles logs, also without W&B; h3miles.tools.progress reads it
+        extra_env_vars=common.env({"MILES_METRICS_JSONL": str(run_dir / "metrics.jsonl")}),
     )
 
 
 @U.dataclass_cli
 def main(args: ScriptArgs) -> None:
+    common.preflight(args.output_store, args.attention_backend)
+    common.preflight_rewards(args.rewards)
     execute(args)
 
 

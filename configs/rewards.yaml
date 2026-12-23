@@ -50,3 +50,4 @@ pool:
   cpu_threads_per_worker: 4
 
 advantage_clip: 5.0   # pairwise advantages are clipped to +-this
+max_failed_fraction: 0.25   # stop the run when more than this share of a step's videos could not be scored

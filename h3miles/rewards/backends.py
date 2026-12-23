@@ -44,15 +44,16 @@ class DepthAnythingV2:
         self.model_id, self.device, self.short, self.batch = model_id, device, input_short_side, batch
         self.model = None
 
-    def _load(self):
+    def load(self):
+        if self.model is not None:
+            return
         from transformers import AutoModelForDepthEstimation
 
         self.model = AutoModelForDepthEstimation.from_pretrained(self.model_id).to(self.device).eval()
 
     @torch.no_grad()
     def __call__(self, frames: torch.Tensor) -> torch.Tensor:
-        if self.model is None:
-            self._load()
+        self.load()
         out = []
         for chunk in frames.split(self.batch):
             x = chunk.to(self.device).float()
@@ -67,7 +68,9 @@ class RAFTFlow:
         self.variant, self.device, self.batch = variant, device, batch
         self.model = None
 
-    def _load(self):
+    def load(self):
+        if self.model is not None:
+            return
         from torchvision.models import optical_flow
 
         if self.variant == "raft_small":
@@ -80,8 +83,7 @@ class RAFTFlow:
 
     @torch.no_grad()
     def __call__(self, first: torch.Tensor, second: torch.Tensor) -> torch.Tensor:
-        if self.model is None:
-            self._load()
+        self.load()
         h, w = first.shape[-2:]
         nh, nw = (h + 7) // 8 * 8, (w + 7) // 8 * 8
         out = []
@@ -101,15 +103,16 @@ class DINOv2Features:
         self.model_id, self.device, self.short, self.batch = model_id, device, input_short_side, batch
         self.model = None
 
-    def _load(self):
+    def load(self):
+        if self.model is not None:
+            return
         from transformers import AutoModel
 
         self.model = AutoModel.from_pretrained(self.model_id).to(self.device).eval()
 
     @torch.no_grad()
     def __call__(self, images: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        if self.model is None:
-            self._load()
+        self.load()
         cls_out, patch_out = [], []
         for chunk in images.split(self.batch):
             x = _resize_multiple(chunk.to(self.device).float(), self.short, 14)

@@ -191,3 +191,117 @@ def test_grpo_trial_on_two_gpus(monkeypatch, data_dir, tmp_path):
         run_recipe(
             monkeypatch, "grpo_trial", data_dir=str(data_dir), output_dir=str(tmp_path / "r"), num_gpus_per_node=1
         )
+
+
+def test_output_store_and_attention_backend_switches(monkeypatch, data_dir, tmp_path):
+    out = run_recipe(
+        monkeypatch,
+        "grpo_trial",
+        data_dir=str(data_dir),
+        output_dir=str(tmp_path / "runs"),
+        num_gpus_per_node=2,
+        output_store=False,
+        attention_backend="",
+    )
+    assert "--use-output-store" not in out["train_args"] and "--fsdp-attention-backend" not in out["train_args"]
+    args = parse(monkeypatch, out["train_args"])
+    assert not args.use_output_store and args.fsdp_attention_backend is None
+
+
+def test_two_gpu_trial_with_the_output_store(monkeypatch, data_dir, tmp_path):
+    """With radix_transfer_plugins installed, the output store flags pass miles' validation too."""
+    from miles.utils.output_store import plugin_keeps_read_buffers
+
+    if not plugin_keeps_read_buffers():
+        pytest.skip("radix_transfer_plugins with OutputStore.read_slot is not installed")
+    out = run_recipe(
+        monkeypatch, "grpo_trial", data_dir=str(data_dir), output_dir=str(tmp_path / "runs"), num_gpus_per_node=2
+    )
+    args = parse(monkeypatch, out["train_args"].replace("--fsdp-attention-backend _flash_4 ", ""))
+    assert args.use_output_store and args.output_store_mooncake_master.endswith(":50071")
+
+
+def test_preflight_names_the_fix(monkeypatch):
+    monkeypatch.syspath_prepend(str(RECIPES))
+    import importlib.metadata
+
+    import common
+
+    monkeypatch.setitem(sys.modules, "radix_transfer_plugins", None)  # import fails
+    real_version = importlib.metadata.version
+    monkeypatch.setattr(
+        importlib.metadata,
+        "version",
+        lambda name: "0.3.10.post2" if name == "mooncake-transfer-engine" else real_version(name),
+    )
+    monkeypatch.setitem(sys.modules, "flash_attn.cute", None)
+    monkeypatch.setitem(sys.modules, "sgl_fa3", None)
+    with pytest.raises(SystemExit) as exc:
+        common.preflight(True, "_flash_4")
+    msg = str(exc.value)
+    assert "pip install -e /sgl-workspace/sglang/radix_transfer_plugins --no-deps" in msg
+    assert "mooncake-transfer-engine==0.3.13.post1" in msg
+    assert "--attention-backend ''" in msg
+    assert "from sgl_kernel.flash_attn import flash_attn_varlen_func" in msg
+    monkeypatch.setenv("SGLANG_USE_SGL_FA3_KERNEL", "0")
+    common.preflight(False, "")  # nothing to check
+
+
+def test_text_encoder_offload_switch(monkeypatch, data_dir, tmp_path):
+    on = run_recipe(
+        monkeypatch, "grpo_trial", data_dir=str(data_dir), output_dir=str(tmp_path / "a"), num_gpus_per_node=2
+    )
+    args = parse(monkeypatch, on["train_args"].replace("--fsdp-attention-backend _flash_4 ", ""))
+    assert args.sglang_cpu_offload_components == ["text_encoder"]
+    off = run_recipe(
+        monkeypatch,
+        "grpo_trial",
+        data_dir=str(data_dir),
+        output_dir=str(tmp_path / "b"),
+        num_gpus_per_node=2,
+        offload_text_encoder=False,
+    )
+    assert "--sglang-cpu-offload-components" not in off["train_args"]
+
+
+def test_real_run_on_one_8_gpu_node_and_resume(monkeypatch, data_dir, tmp_path, adapter):
+    """What scripts/train_grpo.sh launches: 4 prompts on 8 GPUs, and the same command again after a checkpoint."""
+    kwargs = {
+        "data_dir": str(data_dir),
+        "output_dir": str(tmp_path / "runs"),
+        "run_name": "v1",
+        "num_nodes": 1,
+        "num_gpus_per_node": 8,
+        "rollout_batch_size": 4,
+        "eval_interval": 10,
+        "output_store_protocol": "tcp",
+    }
+    out = run_recipe(monkeypatch, "grpo_ref2va", **kwargs)
+    assert out["extra_env_vars"]["MILES_METRICS_JSONL"] == str(tmp_path / "runs/v1/metrics.jsonl")
+    assert "--output-store-protocol tcp" in out["train_args"] and "--load " not in out["train_args"]
+    args = parse(monkeypatch, without_gpu_only_flags(out["train_args"]).replace("--output-store-protocol tcp ", ""))
+    assert (args.actor_num_gpus_per_node, args.sequence_parallel_size, args.dp_replicate_size) == (8, 2, 1)
+    assert args.rollout_batch_size * args.n_samples_per_prompt == 32 and args.fsdp_master_dtype == "fp32"
+    assert args.eval_interval == 10 and args.eval_reward_key == "total" and args.load is None
+
+    ckpt = tmp_path / "runs/v1/ckpt"
+    (ckpt / "iter_0000005" / "model").mkdir(parents=True)
+    (ckpt / "latest_checkpointed_iteration.txt").write_text("5")
+    with pytest.raises(SystemExit, match="is missing"):  # half-written: miles would start over without saying so
+        run_recipe(monkeypatch, "grpo_ref2va", **kwargs)
+    (ckpt / "iter_0000005" / "model" / ".metadata").write_text("x")
+    again = run_recipe(monkeypatch, "grpo_ref2va", **kwargs)["train_args"]
+    assert f"--save {ckpt} " in again and f"--load {ckpt} " in again
+    parsed = parse(monkeypatch, without_gpu_only_flags(again).replace("--output-store-protocol tcp ", ""))
+    assert parsed.load == str(ckpt) and parsed.start_rollout_id is None  # miles takes the step from the checkpoint
+
+
+def test_reward_preflight_stops_on_a_missing_model(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(RECIPES))
+    common = importlib.import_module("common")
+    bad = tmp_path / "rewards.yaml"
+    bad.write_text("geometry: {depth_model: /nowhere/depth}\n")
+    with pytest.raises(SystemExit, match="HF_ENDPOINT"):
+        common.preflight_rewards(str(bad))
+    bad.write_text("backends: stub\n")
+    common.preflight_rewards(str(bad))

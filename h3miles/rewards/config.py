@@ -79,6 +79,8 @@ class RewardsConfig:
     pool: PoolConfig = field(default_factory=PoolConfig)
     # Pref-GRPO-style pairwise advantages (h3miles.advantages.pairwise_post_process)
     advantage_clip: float = 5.0
+    # stop the run when more than this share of a step's videos could not be scored (they would train on noise)
+    max_failed_fraction: float = 0.25
 
 
 def load_rewards_config(path: str | Path | None) -> RewardsConfig:

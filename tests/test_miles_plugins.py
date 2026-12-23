@@ -85,7 +85,9 @@ def test_task_rm_through_a_ray_pool(converted, tmp_path):
         s.generated_output = visual_from(row["metadata"]["h3miles"]["target_video"])
         samples.append(s)
     args = Namespace(custom_rm_args=stub_rewards_yaml(tmp_path), use_output_store=False)
+    # address="local": a private cluster even where one is already running or RAY_ADDRESS is set
     ray.init(
+        address="local",
         num_cpus=2,
         include_dashboard=False,
         log_to_driver=False,
@@ -227,3 +229,21 @@ def test_lora_conversions(tmp_path):
     with safe_open(str(out), "pt") as f:
         assert f.metadata()["alpha"] == "8"
         assert "transformer.blocks.0.attn.to_q.lora_A.weight" in set(f.keys())
+
+
+def test_reward_failures_stop_the_run(converted, tmp_path):
+    """A reward model that does not load, or many unscored videos, must not train on zeros."""
+    from h3miles.rewards.miles_rm import TaskRewardActor
+
+    meta = read_rows(converted / "grpo.jsonl")[0]["metadata"]["h3miles"]
+    actor = TaskRewardActor(config={"geometry": {"depth_model": "/nowhere/depth"}})
+    with pytest.raises(Exception, match="nowhere"):
+        actor.score_batch([Namespace(visual=visual_from(meta["target_video"]))], [json.dumps({"meta": meta})])
+
+    good = {"total": 0.5, "geometry": 0.5, "appearance": 0.5, "leakage": 0.5}
+    args = Namespace(custom_rm_args=stub_rewards_yaml(tmp_path), n_samples_per_prompt=4)
+    few = [Namespace(reward=r) for r in [{"total": 0.0, "failed": 1.0}, good, good, good]]
+    assert pairwise_post_process(args, few)[1] == pytest.approx([0.0] * 4)  # unscored: the group's mean, no advantage
+    many = [Namespace(reward=r) for r in [{"total": 0.0, "failed": 1.0}] * 2 + [good] * 2]
+    with pytest.raises(RuntimeError, match="failed on 2 of 4"):
+        pairwise_post_process(args, many)

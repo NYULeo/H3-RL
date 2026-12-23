@@ -76,13 +76,13 @@ def _video_frames(path: str) -> torch.Tensor:
 def _image(path: str) -> torch.Tensor:
     from PIL import Image
 
-    return torch.from_numpy(np.asarray(Image.open(path).convert("RGB"))).permute(2, 0, 1).float() / 255.0
+    return torch.from_numpy(np.array(Image.open(path).convert("RGB"))).permute(2, 0, 1).float() / 255.0
 
 
 def _mask_image(path: str) -> torch.Tensor:
     from PIL import Image
 
-    return torch.from_numpy(np.asarray(Image.open(path).convert("L")) > 127)
+    return torch.from_numpy(np.array(Image.open(path).convert("L")) > 127)
 
 
 def _poses(value) -> np.ndarray | None:

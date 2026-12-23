@@ -35,6 +35,22 @@ pip install -e ".[rewards]" # torchvision RAFT, transformers Depth Anything V2 +
 
 The recipes also put this checkout on the Ray workers' `PYTHONPATH`, so the plug-ins import on every node.
 
+If miles was set up with its bare-metal installer (`.claude/skills/install-miles-diffusion`) rather than its image,
+a few things the image has are missing (its package snapshot is older than miles' current `requirements.txt`):
+
+```bash
+pip install -e /sgl-workspace/sglang/radix_transfer_plugins --no-deps   # the output store; ships in the sglang checkout
+pip install mooncake-transfer-engine==0.3.13.post1                      # the installer pins 0.3.10, too old
+pip install --no-deps blake3==1.0.11 zstandard==0.25.0 decord2==3.4.0 scikit-video==1.1.11  # SGLang imports blake3
+# SGLang loads FlashAttention-3 as `sgl_fa3`; the image exposes sglang-kernel's under that name
+python3 -c "import pathlib, sysconfig; pathlib.Path(sysconfig.get_paths()['purelib'], 'sgl_fa3.py').write_text('from sgl_kernel.flash_attn import flash_attn_varlen_func, flash_attn_with_kvcache  # noqa: F401\n')"
+```
+
+(On Ubuntu 24.04's system Python add `--break-system-packages`, as the installer does.) `grpo_ref2va.py` and
+`grpo_trial.py` check for all of this (and for the `_flash_4` attention backend) before starting Ray and print these
+lines if anything is missing. `--no-output-store` runs without the output store (as miles' own
+2-GPU H3 recipe does); `--attention-backend ''` uses diffusers' default attention instead of FlashAttention-4.
+
 ## Data
 
 One JSON line per clip (`examples/manifest_example.jsonl`; every field is documented in
@@ -145,6 +161,30 @@ where layout and materials are decided, as the plan recommends — and:
 
 `scripts/run_pipeline.sh` chains everything (data, three stages, exports, final renders).
 
+## A real GRPO run on one 8-GPU node
+
+```bash
+bash scripts/bootstrap_server.sh # once per server: miles and SGLang at the trial's versions, then setup_pod.sh (what the
+                                 # bare-metal install lacks, and the reward models); --look only reports what is there
+python -m h3miles.data.convert --manifest /abs/data/manifest.jsonl --out /abs/data/h3 \
+    --height 384 --width 672 --num-frames 124 --variants 1 --eval-size 16
+export DATA=/abs/data/h3 RUNS=/abs/runs/grpo
+bash scripts/train_grpo.sh check   # about 1 h
+bash scripts/train_grpo.sh train   # 80 steps of 4 prompts x 8 videos, about 31 h; the same line resumes it
+python -m h3miles.tools.progress $RUNS/grpo_v1 --follow
+```
+
+`check` first scores real target videos against three fakes, one per failure mode (`h3miles.tools.check_rewards`): the
+gray render, a frozen reference image, and scene texture pasted on the object. GRPO learns only from the order of the
+scores, so if the reward does not rank these correctly, a long run is wasted. It then runs one evaluated training step,
+restarts from its checkpoint and runs another. `train` refuses to start before `check` has passed.
+
+Both stop early when a GPU is in use, when Ray or SGLang is already running (miles' launcher kills them all, whoever
+owns them), or when the disk is nearly full. A reward model that does not load stops the run, and so does a step in
+which more than `max_failed_fraction` of the videos could not be scored.
+
+The time follows the 2-GPU trial (21.6 min for 8 videos per engine); it grows with `PROMPTS` and `STEPS`.
+
 ## A profiled GRPO trial
 
 ```bash
@@ -203,13 +243,32 @@ default reference resize), and `h3miles.encode` applies it. Pre-encode SFT with 
 run never calls the encoder; or patch that one line in miles (`SimpleNamespace(extra=..., sampling_params=SimpleNamespace())`);
 or pin an `sglang-miles` commit that matches your miles commit.
 
+## Known issue: GPU memory on 80 GB cards
+
+Each TP-2 SGLang engine holds half of H3's DiT (31 GiB per GPU) and, by default, a full copy of the Qwen3-VL text
+encoder (25 GiB per GPU). With Ref2VA's long sequence (target video + white-model video + 7 images at 384×672,
+124 frames) the first denoising step then runs out of memory on 80 GB GPUs (H100/H800). The GRPO recipes therefore keep
+the text encoder in host memory between uses (`--sglang-cpu-offload-components text_encoder`; `--no-offload-text-encoder`
+turns it off on larger GPUs). `--sglang-text-encoder-cpu-offload` does **not** work under miles: miles forwards every
+`--sglang-*` field to SGLang, and SGLang reads the forwarded empty `cpu_offload_components` as an explicit
+"keep everything resident", which wins over that flag.
+
+The trainer hits the same wall in its first backward pass: a TP-free FSDP rank holding half the DiT plus one sample's
+activations does not fit in 80 GB. The recipes split each sample's sequence over 2 GPUs (`--sequence-parallel-size 2`,
+Ulysses; the FSDP shard of the DiT is unchanged); on 2 H800s the first update then peaked at 60 GB allocated.
+
+On a pod whose RDMA NICs fail Mooncake's handshakes (`Local RDMA endpoint unavailable`, `Context is not active`), the
+trainer's read of the rollout ends with `LEASE_EXPIRE`; `--output-store-protocol tcp` avoids RDMA (or
+`--no-output-store` passes rollouts through Ray's object store, as miles' 2-GPU H3 recipe does).
+
 ## What has been tested, and what has not
 
-`pytest` (37 tests, CPU) runs against the real miles and sglang-miles code, not mocks of it:
+`pytest` (47 tests, CPU) runs against the real miles and sglang-miles code, not mocks of it:
 
 * all four recipe command lines (SFT, DPO, GRPO, the profiled trial) go through miles' `load_fsdp_args` → `set_default_diffusion_args` →
-  `miles_validate_args` with the real configs (only the output store and the `_flash_4` attention backend, which
-  need a GPU image, are left out of the GRPO line);
+  `miles_validate_args` with the real configs (only the `_flash_4` attention backend, which needs a GPU build of
+  flash-attn, is left out of the GRPO line; the output store is validated when `radix_transfer_plugins` is
+  installed, and skipped otherwise);
 * the DPO prepare hook, `H3DPOTrainPipelineConfig` on top of miles' real `H3TrainPipelineConfig.compute_noise_pred`
   over a real SGLang Ref2VA packed layout, miles' input-dtype casting, the formula, miles' metric buffer, backward
   and a few optimizer steps — with a stand-in for the DiT that has the native model's call signature;
@@ -220,10 +279,12 @@ or pin an `sglang-miles` commit that matches your miles commit.
   loser builder's loop with a stand-in renderer, the synthetic data generator, and the profile report (including
   miles' timeline viewer) on hand-made dashboard files.
 
-**Not run**: anything on GPUs, anything with the H3 weights, an actual miles job (SFT, DPO or GRPO), SGLang engines,
-the diffusers renderer, and the real reward backends (the tests use weight-free stand-ins). Expect to tune memory
-flags (`--ref-cpu-offload`, SP size, micro-batching) and the reward weights on the first real runs, and check the
-first DPO and GRPO steps' logs (`dpo_logit`, `rollout/reward/*`) before long runs.
+**On GPUs**: the profiled GRPO trial, on 2 H800s with synthetic data and stand-in reward models: 2 RL steps, 4 LoRA
+updates, one checkpoint; trainer and engine log-probs agreed to 1.1e-5.
+
+**Not run on GPUs yet**: SFT, DPO, GRPO on more than 2 GPUs, evaluation during training, resuming, and the reward with
+its real weights (its code ran on CPU with the same architectures and random weights). `scripts/train_grpo.sh check`
+covers the last four before a long run. Expect to tune the reward weights on the first real data.
 
 ## Layout
 

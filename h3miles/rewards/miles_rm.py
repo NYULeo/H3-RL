@@ -65,6 +65,8 @@ class TaskRewardActor:
         return out
 
     def score_batch(self, outputs, prompts: list[str]) -> list[dict[str, float]]:
+        # outside the per-sample guard: a missing reward model must stop the run, not score every video 0
+        self.reward.load()
         results = []
         for output, raw in zip(outputs, prompts, strict=True):
             payload = json.loads(raw)

@@ -35,7 +35,12 @@ class RewardResult:
 
 
 class CompositeReward:
-    def __init__(self, weights: dict[str, float], fns: dict[str, Callable[[RewardContext], dict[str, float]]]):
+    def __init__(
+        self,
+        weights: dict[str, float],
+        fns: dict[str, Callable[[RewardContext], dict[str, float]]],
+        models: tuple = (),
+    ):
         unknown = set(weights) - set(COMPONENTS)
         if unknown:
             raise ValueError(f"unknown reward components {sorted(unknown)}; expected {COMPONENTS}")
@@ -44,6 +49,12 @@ class CompositeReward:
         if missing:
             raise ValueError(f"reward components {missing} have a weight but no implementation")
         self.fns = fns
+        self.models = [m for m in models if hasattr(m, "load")]
+
+    def load(self) -> None:
+        """Load the perception models now (they load lazily otherwise); raises if one is unavailable."""
+        for model in self.models:
+            model.load()
 
     @property
     def names(self) -> list[str]:
@@ -90,4 +101,4 @@ def build_reward(cfg: RewardsConfig, device: torch.device, depth=None, flow=None
         fns["quality"] = QualityReward(cfg.quality)
     if "vlm" in weights:
         fns["vlm"] = VLMJudge(cfg.vlm)
-    return CompositeReward(weights, fns)
+    return CompositeReward(weights, fns, (depth, flow, features))

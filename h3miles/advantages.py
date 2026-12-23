@@ -61,6 +61,12 @@ def pairwise_post_process(args, samples) -> tuple[list[float], list[float]]:
     group = args.n_samples_per_prompt
     if len(flat) % group:
         raise ValueError(f"{len(flat)} samples do not split into groups of {group}")
+    failed = sum(bool(_reward_dict(s).get("failed")) for s in flat)
+    if failed > cfg.max_failed_fraction * len(flat):
+        raise RuntimeError(
+            f"the reward failed on {failed} of {len(flat)} videos of this step (max_failed_fraction "
+            f"{cfg.max_failed_fraction}); look for 'task reward failed for' in the log"
+        )
     raw: list[float] = []
     advantages: list[float] = []
     for start in range(0, len(flat), group):
