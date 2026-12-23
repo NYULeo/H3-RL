@@ -22,7 +22,11 @@ import argparse
 import hashlib
 import json
 import logging
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import nullcontext
 from dataclasses import fields
+from functools import partial
+from multiprocessing import get_context
 from pathlib import Path
 
 import numpy as np
@@ -184,6 +188,7 @@ def convert(
     eval_size: int = 0,
     seed: int = 0,
     augment: AugmentConfig | None = None,
+    workers: int = 1,
 ) -> dict:
     check_grid(height, width, num_frames)
     out_path = Path(out)
@@ -192,8 +197,13 @@ def convert(
     specs = read_manifest(manifest)
     eval_ids = {s.id for s in specs[len(specs) - eval_size :]} if eval_size else set()
     sft_rows, grpo_rows, eval_rows = [], [], []
-    for spec in specs:
-        meta = normalize_sample(spec, out_path, height, width, num_frames)
+    # decoding, resizing and encoding the media is nearly all of the time, and clips do not depend on each other
+    normalize = partial(normalize_sample, out=out_path, height=height, width=width, num_frames=num_frames)
+    # spawn: check_grid may have imported miles, whose threads do not survive a fork
+    spawn = get_context("spawn")
+    with ProcessPoolExecutor(workers, spawn) if workers > 1 else nullcontext() as pool:
+        metas = list(pool.map(normalize, specs)) if pool else [normalize(s) for s in specs]
+    for spec, meta in zip(specs, metas, strict=True):
         has_target = "target_video" in meta
         clean = build_row(meta, clean_images(meta), spec.caption, has_target, 0)
         if spec.id in eval_ids:
@@ -239,13 +249,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--variants", type=int, default=4, help="SFT rows per sample: 1 clean + (N-1) augmented")
     p.add_argument("--eval-size", type=int, default=0, help="hold out the last K samples as eval.jsonl")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--workers", type=int, default=1, help="clips to process at the same time")
     for f in fields(AugmentConfig):
         kind = _parse_bool if isinstance(f.default, bool) else type(f.default)
         p.add_argument(f"--aug-{f.name.replace('_', '-')}", type=kind, default=f.default)
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     aug = AugmentConfig(**{f.name: getattr(a, f"aug_{f.name}") for f in fields(AugmentConfig)})
-    index = convert(a.manifest, a.out, a.height, a.width, a.num_frames, a.variants, a.eval_size, a.seed, aug)
+    index = convert(a.manifest, a.out, a.height, a.width, a.num_frames, a.variants, a.eval_size, a.seed, aug, a.workers)
     print(json.dumps(index, indent=2))
     return 0
 

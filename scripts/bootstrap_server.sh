@@ -59,6 +59,14 @@ else
   [ -d "$MILES_DIR/.git" ] || git clone https://github.com/radixark/miles_diffusion.git "$MILES_DIR"
   git -C "$MILES_DIR" cat-file -e "$MILES_COMMIT^{commit}" 2>/dev/null || git -C "$MILES_DIR" fetch -q origin main
   git -C "$MILES_DIR" checkout -q "$MILES_COMMIT"
+  # miles' installer lays its pinned pip over any pip already in /usr/local; over pip 26.2 or newer the mix cannot start.
+  # Without one there it starts from Ubuntu's own pip, which its apt step installs.
+  site=$(python3 -c "import sysconfig; print(sysconfig.get_path('purelib'))")
+  if [ -d "$site/pip" ]; then
+    aside=$(mktemp -d /root/old-pip.XXXX)
+    mv "$site/pip" "$site"/pip-*.dist-info "$aside/"
+    echo "moved the pip in $site to $aside"
+  fi
   # sglang-miles gets rebuilt, and the trial's commit is no longer on it: fetch the commit itself, not the branch
   SGLANG_BRANCH=$SGLANG_COMMIT SGLANG_COMMIT=$SGLANG_COMMIT \
     bash "$MILES_DIR/.claude/skills/install-miles-diffusion/install.sh"

@@ -63,6 +63,19 @@ python -m h3miles.data.convert --manifest data/manifest.jsonl --out /abs/data/h3
     --height 384 --width 672 --num-frames 124 --variants 4 --eval-size 16
 ```
 
+No clips yet? `h3miles.data.magpie` builds a manifest from the Magpie tars of the public
+[Enderfga/SolarRenderer-Data](https://huggingface.co/datasets/Enderfga/SolarRenderer-Data): 30,597 game recordings, each
+with its untextured grey box and a prompt (clips Apache-2.0, prompts CC BY 4.0). It has no object pictures and no masks,
+so the object half of the reward is idle on these rows.
+
+```bash
+mkdir -p /abs/data/magpie && cd /abs/data/magpie   # a tar is about 2 GB, roughly 165 clips
+for i in 00000 00010 00020 00030 00040; do
+  curl -fL -C - -O https://huggingface.co/datasets/Enderfga/SolarRenderer-Data/resolve/main/train/magpie/magpie-$i.tar
+done
+python -m h3miles.data.magpie --tars /abs/data/magpie --out /abs/data/magpie_clips --num 336 --eval-size 16
+```
+
 * Every clip is put on H3's grid: 24 fps, exactly `17n + 5` frames, an H3 preset canvas (16:9 at short edge 384 is
   672×384). The target, the render, the masks and the depth go through the **same** centre-crop and resize, so
   they stay pixel-aligned; intrinsics follow the crop.
@@ -167,7 +180,7 @@ where layout and materials are decided, as the plan recommends — and:
 bash scripts/bootstrap_server.sh # once per server: miles and SGLang at the trial's versions, then setup_pod.sh (what the
                                  # bare-metal install lacks, and the reward models); --look only reports what is there
 python -m h3miles.data.convert --manifest /abs/data/manifest.jsonl --out /abs/data/h3 \
-    --height 384 --width 672 --num-frames 124 --variants 1 --eval-size 16
+    --height 384 --width 672 --num-frames 124 --variants 1 --eval-size 16 --workers 16
 export DATA=/abs/data/h3 RUNS=/abs/runs/grpo
 bash scripts/train_grpo.sh check   # about 1 h
 bash scripts/train_grpo.sh train   # 80 steps of 4 prompts x 8 videos, about 31 h; the same line resumes it
