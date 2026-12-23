@@ -14,9 +14,10 @@ Every clip in the tars is a game recording (``render.mp4``), the same clip as an
 The dataset has no object pictures and no masks, so these rows train "follow the render, look like the scene"; the
 object half of the reward (object similarity, crosstalk, hands) needs clips that have them.
 
-Clips are taken from the scenes in turn. The evaluation clips come last and from scenes the training clips never show
-(``convert --eval-size`` holds out the last rows). Clips whose references already look like the whole window are left
-out: there a pasted reference is a correct answer.
+A tar holds clips of one scene, so take tars from all over the dataset. Clips are taken from the scenes in turn. The
+evaluation clips come last and from scenes the training clips never show (``convert --eval-size`` holds out the last
+rows). Clips whose references already look like the whole window are left out: there a pasted reference is a correct
+answer.
 """
 
 from __future__ import annotations
@@ -88,13 +89,8 @@ def split_order(clips: list[Clip], eval_size: int, seed: int) -> tuple[list[Clip
     rng.shuffle(scenes)
     for scene in scenes:
         rng.shuffle(by_scene[scene])
-    # the smallest scenes, a quarter of them at most, until there are three times the clips wanted (some get skipped)
-    held: list[str] = []
-    if eval_size and len(scenes) > 1:
-        for scene in sorted(scenes, key=lambda s: len(by_scene[s])):
-            if held and (sum(len(by_scene[s]) for s in held) >= 3 * eval_size or len(held) >= max(1, len(scenes) // 4)):
-                break
-            held.append(scene)
+    # up to four scenes, a quarter of them at most: one scene would say little about how the model does elsewhere
+    held = scenes[: max(1, min(4, len(scenes) // 4))] if eval_size and len(scenes) > 1 else []
 
     def in_turn(names: list[str]) -> list[Clip]:
         return [c for group in zip_longest(*(by_scene[s] for s in names)) for c in group if c is not None]

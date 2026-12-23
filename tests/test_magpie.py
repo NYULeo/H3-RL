@@ -64,7 +64,8 @@ def test_evaluation_scenes_stay_out_of_training():
     clips = [magpie.Clip("t", f"scene{s:02d}_player1_{i:06d}", f"scene{s:02d}") for s in range(8) for i in range(20)]
     train, held = magpie.split_order(clips, 8, 0)
     assert not {c.scene for c in train} & {c.scene for c in held}
-    assert len(held) >= 24 and len(train) + len(held) == len(clips)
+    assert len({c.scene for c in held}) == len({c.scene for c in held[:2]}) == 2
+    assert len(train) + len(held) == len(clips)
     assert len({c.scene for c in train[:6]}) == 6  # scenes in turn
     assert magpie.split_order(clips, 8, 0) == (train, held)
     one, spare = magpie.split_order(clips[:20], 2, 0)

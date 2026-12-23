@@ -15,6 +15,10 @@ if missing:
     sys.exit(f"missing: {missing}")
 EOF
 
+# SGLang's H3 pipeline exits at start without these two programs
+{ command -v ffmpeg && command -v ffprobe; } >/dev/null \
+  || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg; }
+
 has() { python3 -c "import $1" >/dev/null 2>&1; }
 
 python3 -c "from radix_transfer_plugins import OutputStore; OutputStore.read_slot" >/dev/null 2>&1 \

@@ -71,8 +71,15 @@ def preflight(output_store: bool, attention_backend: str) -> None:
     """
     import importlib
     import importlib.metadata
+    import shutil
 
     problems = []
+    # every H3 engine exits at start without them, a minute into the job; miles' bare-metal installer has neither
+    media_tools = [tool for tool in ("ffmpeg", "ffprobe") if shutil.which(tool) is None]
+    if media_tools:
+        problems.append(
+            f"{' and '.join(media_tools)} not found; SGLang's H3 pipeline needs both:\n    apt-get install -y ffmpeg"
+        )
     if output_store:
         try:
             from radix_transfer_plugins import OutputStore

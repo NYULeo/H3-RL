@@ -224,9 +224,11 @@ def test_two_gpu_trial_with_the_output_store(monkeypatch, data_dir, tmp_path):
 def test_preflight_names_the_fix(monkeypatch):
     monkeypatch.syspath_prepend(str(RECIPES))
     import importlib.metadata
+    import shutil
 
     import common
 
+    monkeypatch.setattr(shutil, "which", lambda tool: None if tool == "ffprobe" else f"/usr/bin/{tool}")
     monkeypatch.setitem(sys.modules, "radix_transfer_plugins", None)  # import fails
     real_version = importlib.metadata.version
     monkeypatch.setattr(
@@ -239,11 +241,13 @@ def test_preflight_names_the_fix(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         common.preflight(True, "_flash_4")
     msg = str(exc.value)
+    assert "ffprobe not found" in msg and "ffmpeg and" not in msg and "apt-get install -y ffmpeg" in msg
     assert "pip install -e /sgl-workspace/sglang/radix_transfer_plugins --no-deps" in msg
     assert "mooncake-transfer-engine==0.3.13.post1" in msg
     assert "--attention-backend ''" in msg
     assert "from sgl_kernel.flash_attn import flash_attn_varlen_func" in msg
     monkeypatch.setenv("SGLANG_USE_SGL_FA3_KERNEL", "0")
+    monkeypatch.setattr(shutil, "which", lambda tool: f"/usr/bin/{tool}")
     common.preflight(False, "")  # nothing to check
 
 
