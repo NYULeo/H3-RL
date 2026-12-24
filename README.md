@@ -166,6 +166,16 @@ where layout and materials are decided, as the plan recommends — and:
     given; penalties when the object region looks more like the scene references than the object references (or
     the reverse) and when the hand region looks like the object.
   * **leakage** — gray, low-texture, flat-shaded object regions.
+
+  Where a row has the real clip (`use_target`), appearance and leakage are measured against that clip's frame at the same
+  moment instead of against the references, and geometry counts double. The first 8-GPU run showed why: judged against
+  the references, H3 learned to hold a reference picture still and cut to the next one. The score went up while the videos
+  got worse. So look at the evaluation videos (`<run>/eval_videos`), not only at the curve. Before a run, `check_rewards`
+  plays that trick on your data, and `score_videos` tells whether the reward agrees with your eyes on saved videos:
+
+  ```bash
+  python -m h3miles.tools.score_videos --rows /abs/data/h3/eval_8.jsonl --videos <better folder> <worse folder>
+  ```
   * optional **quality** callable and **VLM** judge (OpenAI-compatible endpoint), both off by default.
 * `--custom-reward-post-process-path h3miles.advantages.pairwise_post_process` (unless `--no-pairwise`): each
   rollout's advantage is its weighted pairwise win rate against its group, normalized and clipped (Pref-GRPO style),

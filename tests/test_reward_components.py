@@ -1,5 +1,6 @@
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from h3miles.rewards.appearance import AppearanceReward, view_weights
 from h3miles.rewards.backends import StubDepth, StubFeatures, StubFlow
@@ -84,8 +85,34 @@ def test_leakage_flags_gray_render_copy():
     white, _ = scene(textured=False)
     aux = make_aux(white, mask)
     idx = frame_indices(6, 1, 8)
-    reward = LeakageReward(LeakageRewardConfig())
+    reward = LeakageReward(LeakageRewardConfig(), StubFlow())
     assert reward(RewardContext(aux, gen, idx))["leakage"] > reward(RewardContext(aux, white.clone(), idx))["leakage"]
+
+
+def test_grain_is_not_texture():
+    """A too-smooth clip gains nothing from noise that is new in every frame; real detail that moves along counts."""
+    torch.manual_seed(0)
+    T, H, W, step = 5, 96, 128, 2
+    world = F.interpolate(torch.rand(1, 3, 60, 80), size=(H, W + 40), mode="bilinear", align_corners=False)[0]
+    real = torch.stack([world[:, :, step * t : step * t + W] for t in range(T)])
+    smooth = F.avg_pool2d(F.pad(real, (2, 2, 2, 2), mode="replicate"), 5, stride=1)
+    grain = (smooth + 0.05 * torch.randn(T, 1, H, W)).clamp(0, 1)
+    aux = make_aux(torch.full_like(real, 0.6), None)
+    aux.scene_refs = [Reference(real[0]), Reference(real[-1])]
+    aux.object_refs = []
+
+    def flow(first, second):  # the camera pans by ``step`` pixels a frame
+        out = torch.zeros(len(first), 2, H, W)
+        out[:, 0] = -step
+        return out
+
+    def texture(frames, detail):
+        reward = LeakageReward(LeakageRewardConfig(texture_detail=detail), flow)
+        return reward(RewardContext(aux, frames, frame_indices(T, 1, 8)))["leakage/frame_texture"]
+
+    assert texture(grain, "any") > texture(smooth, "any") + 0.3  # what the first run exploited
+    assert abs(texture(grain, "stable") - texture(smooth, "stable")) < 0.1
+    assert texture(real, "stable") > texture(grain, "stable") + 0.3 and texture(real, "stable") > 0.9
 
 
 def test_appearance_detects_swapped_textures():
@@ -146,3 +173,35 @@ def test_composite_weights_and_nan():
 def test_pearson_masked():
     a = torch.arange(10.0)[None]
     assert torch.allclose(pearson(a, 2 * a + 1), torch.tensor([1.0]))
+
+
+def test_a_slideshow_of_the_references_loses_to_a_real_attempt():
+    """What the first run learned: hold a reference, cut to the other one. A blurry clip that moves must beat it."""
+    torch.manual_seed(0)
+    T, H, W, step = 8, 96, 128, 4
+    world = F.interpolate(torch.rand(1, 3, 60, 80), size=(H, W + 80), mode="bilinear", align_corners=False)[0]
+    real = torch.stack([world[:, :, step * t : step * t + W] for t in range(T)])
+    aux = make_aux(0.5 * real.mean(1, keepdim=True).expand(-1, 3, -1, -1) + 0.2, None)
+    aux.scene_refs, aux.object_refs, aux.target_frames = [Reference(real[0]), Reference(real[-1])], [], real
+    slideshow = torch.stack([real[0]] * (T // 2) + [real[-1]] * (T // 2))
+    attempt = F.avg_pool2d(F.pad(real, (1, 1, 1, 1), mode="replicate"), 3, stride=1) * 0.9
+
+    def flow(first, second):  # exact for pans of 0 or ``step`` pixels
+        out = torch.zeros(len(first), 2, H, W)
+        still = (first - second).abs().mean((1, 2, 3)) < 1e-6
+        out[~still, 0] = -step
+        return out
+
+    idx = frame_indices(T, 1, 8)
+    parts = {
+        "geometry": GeometryReward(GeometryRewardConfig(depth_weight=0.0), None, flow),
+        "appearance": AppearanceReward(AppearanceRewardConfig(), StubFeatures(grid=8)),
+        "leakage": LeakageReward(LeakageRewardConfig(), flow),
+    }
+    for name, reward in parts.items():
+        held, tried, truth = (reward(RewardContext(aux, x, idx))[name] for x in (slideshow, attempt, real))
+        assert truth > 0.95 or name == "geometry"
+        assert truth >= tried - 1e-6 and truth > held, name
+    geometry = parts["geometry"]
+    assert geometry(RewardContext(aux, attempt, idx))["geometry/flow"] > 0.9
+    assert geometry(RewardContext(aux, slideshow, idx))["geometry/flow"] < 0.3  # only the cut moves

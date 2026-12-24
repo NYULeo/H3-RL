@@ -78,15 +78,16 @@ class GeometryReward:
                 ref_disp = self.depth(render)
                 valid = None
             corr = pearson(gen_disp, ref_disp, valid).mean().item()
-            terms["depth"] = ((corr + 1.0) / 2.0, cfg.depth_weight)
+            terms["depth"] = (max(corr, 0.0), cfg.depth_weight)
 
         if cfg.flow_weight > 0 and self.flow is not None:
-            nxt = [min(i + 1, ctx.frames.shape[0] - 1) for i in idx]
-            gen_flow = self.flow(gen, ctx.frames[nxt])
+            nxt = ctx.next_indices
+            gen_flow = ctx.cache["gen_flow"] = self.flow(gen, ctx.frames[nxt])
             ref_flow = self.flow(render, aux.white_frames[nxt])
             epe = (gen_flow - ref_flow).norm(dim=1).flatten(1).mean(1)
-            scale = ref_flow.norm(dim=1).flatten(1).mean(1) + 1.0
-            score = torch.exp(-(epe / scale) / cfg.flow_tau).mean().item()
+            # the share of the render's motion that is reproduced: a still video gets 0 wherever the render moves
+            scale = ref_flow.norm(dim=1).flatten(1).mean(1) + cfg.flow_floor_px
+            score = (1 - epe / scale).clamp(0, 1).mean().item()
             terms["flow"] = (score, cfg.flow_weight)
 
         if cfg.edge_weight > 0:

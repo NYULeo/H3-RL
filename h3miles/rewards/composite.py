@@ -87,16 +87,20 @@ def build_reward(cfg: RewardsConfig, device: torch.device, depth=None, flow=None
         raise ValueError(f"backends must be 'real' or 'stub', got {cfg.backends!r}")
     weights = {k: v for k, v in cfg.weights.items() if v}
     fns: dict[str, Callable] = {}
+    g = cfg.geometry
+    if flow is None and (
+        ("geometry" in weights and g.flow_weight)
+        or ("leakage" in weights and cfg.leakage.texture_weight and cfg.leakage.texture_detail == "stable")
+    ):
+        flow = RAFTFlow(g.flow_model, device)
     if "geometry" in weights:
-        g = cfg.geometry
         depth = depth if depth is not None else (DepthAnythingV2(g.depth_model, device) if g.depth_weight else None)
-        flow = flow if flow is not None else (RAFTFlow(g.flow_model, device) if g.flow_weight else None)
         fns["geometry"] = GeometryReward(g, depth, flow)
     if "appearance" in weights:
         features = features if features is not None else DINOv2Features(cfg.appearance.feature_model, device)
         fns["appearance"] = AppearanceReward(cfg.appearance, features)
     if "leakage" in weights:
-        fns["leakage"] = LeakageReward(cfg.leakage)
+        fns["leakage"] = LeakageReward(cfg.leakage, flow)
     if "quality" in weights:
         fns["quality"] = QualityReward(cfg.quality)
     if "vlm" in weights:

@@ -15,7 +15,7 @@ class GeometryRewardConfig:
     depth_weight: float = 1.0
     flow_weight: float = 1.0
     edge_weight: float = 0.5
-    flow_tau: float = 1.0
+    flow_floor_px: float = 0.5  # added to the render's mean motion, so clips that hardly move can still score
     edge_tolerance_px: int = 3
 
 
@@ -33,6 +33,9 @@ class LeakageRewardConfig:
     saturation_weight: float = 1.0
     shading_weight: float = 1.0
     texture_weight: float = 1.0
+    # which fine detail counts as texture. "stable": only detail that moves with the scene from one frame to the next.
+    # "any": all of it, so grain and flicker score like real texture (a run learned to exploit that)
+    texture_detail: str = "stable"
 
 
 @dataclass
@@ -70,6 +73,9 @@ class RewardsConfig:
     backends: str = "real"  # real | stub (weight-free stand-ins for smoke runs)
     frame_stride: int = 4
     max_frames: int = 16
+    # judge look and detail against the real clip, frame by frame, where the row has one. Against the reference pictures
+    # alone the best video is the reference itself, held still: a run learned exactly that
+    use_target: bool = True
     resize_short_side: int = 256  # rewards look at frames resized to this short side (0 = native)
     geometry: GeometryRewardConfig = field(default_factory=GeometryRewardConfig)
     appearance: AppearanceRewardConfig = field(default_factory=AppearanceRewardConfig)

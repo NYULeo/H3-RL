@@ -4,8 +4,12 @@
 so per region (object / scene) it scores, each in ``[0, 1]``:
 
 * saturation: generated saturation relative to the matching references (gray -> 0);
-* texture:    high-frequency (Laplacian) energy relative to the references (smooth clay -> 0);
+* texture:    high-frequency (Laplacian) energy relative to the references (smooth clay -> 0). Only the part that moves
+  with the scene from one frame to the next counts: grain and flicker are new in every frame, so they earn nothing;
 * shading:    ``sqrt(1 - corr^2)`` of generated vs render luminance (an affine copy of the render's shading -> 0).
+
+Where the row has the real clip, all three are compared with that clip's own values at the same moment instead, and too
+much costs as much as too little: sharp reference pictures are no longer the ideal for a scene in motion.
 
 ``QualityReward`` wraps any general video preference model (e.g. VideoAlign/VideoReward) given as an import path, and
 ``VLMJudge`` asks an OpenAI-compatible vision-language model the fine-grained questions the heuristics cannot answer
@@ -41,9 +45,26 @@ def saturation(x: torch.Tensor) -> torch.Tensor:
     return (mx - mn) / mx.clamp_min(1e-4)
 
 
-def laplacian_energy(gray: torch.Tensor) -> torch.Tensor:
+def laplacian(gray: torch.Tensor) -> torch.Tensor:
     k = torch.tensor([[0.0, 1.0, 0.0], [1.0, -4.0, 1.0], [0.0, 1.0, 0.0]]).view(1, 1, 3, 3)
-    return F.conv2d(F.pad(gray[:, None], (1, 1, 1, 1), mode="replicate"), k)[:, 0].abs()
+    return F.conv2d(F.pad(gray[:, None], (1, 1, 1, 1), mode="replicate"), k)[:, 0]
+
+
+def laplacian_energy(gray: torch.Tensor) -> torch.Tensor:
+    return laplacian(gray).abs()
+
+
+def warp_back(x: torch.Tensor, flow: torch.Tensor) -> torch.Tensor:
+    """``x`` ``(N, H, W)`` of the next frames, brought to the current ones along ``flow`` ``(N, 2, H, W)`` (pixels)."""
+    h, w = x.shape[-2:]
+    ys, xs = torch.meshgrid(torch.arange(h).float(), torch.arange(w).float(), indexing="ij")
+    grid = torch.stack([(xs + flow[:, 0]) * 2 / max(w - 1, 1) - 1, (ys + flow[:, 1]) * 2 / max(h - 1, 1) - 1], -1)
+    return F.grid_sample(x[:, None], grid, mode="bicubic", padding_mode="border", align_corners=True)[:, 0]
+
+
+def stable_detail(now: torch.Tensor, following: torch.Tensor, flow: torch.Tensor) -> torch.Tensor:
+    """``(N, H, W)`` map whose mean is the energy of the detail both frames share. Independent noise averages to 0."""
+    return laplacian(now) * warp_back(laplacian(following), flow)
 
 
 def _region_mean(values: torch.Tensor, mask: torch.Tensor | None) -> torch.Tensor:
@@ -53,22 +74,51 @@ def _region_mean(values: torch.Tensor, mask: torch.Tensor | None) -> torch.Tenso
     return (values.flatten(1) * m).sum(1) / m.sum(1).clamp_min(1)
 
 
-def _reference_stats(refs) -> tuple[float, float] | None:
+def _reference_stats(refs) -> tuple[float, float, float] | None:
+    """Mean saturation, mean |Laplacian| and RMS Laplacian of the references."""
     if not refs:
         return None
-    sats, texs = [], []
+    sats, texs, rms = [], [], []
     for ref in refs:
         img = ref.image[None]
         mask = None if ref.mask is None else ref.mask[None]
         sats.append(float(_region_mean(saturation(img), mask)))
         texs.append(float(_region_mean(laplacian_energy(grayscale(img)), mask)))
-    return float(np.mean(sats)), float(np.mean(texs))
+        rms.append(float(_region_mean(laplacian(grayscale(img)) ** 2, mask).sqrt()))
+    return float(np.mean(sats)), float(np.mean(texs)), float(np.mean(rms))
+
+
+def _match(value: torch.Tensor, real: torch.Tensor, floor: float) -> float:
+    """1 where ``value`` equals ``real``, falling to 0 both below and above it."""
+    ratio = value.clamp_min(floor) / real.clamp_min(floor)
+    return torch.minimum(ratio, 1 / ratio).mean().item()
 
 
 class LeakageReward:
-    def __init__(self, cfg: LeakageRewardConfig):
-        self.cfg = cfg
+    def __init__(self, cfg: LeakageRewardConfig, flow=None):
+        if cfg.texture_detail not in ("stable", "any"):
+            raise ValueError(f"leakage.texture_detail must be 'stable' or 'any', got {cfg.texture_detail!r}")
+        if cfg.texture_detail == "stable" and cfg.texture_weight and flow is None:
+            raise ValueError("leakage.texture_detail 'stable' needs an optical-flow model")
+        self.cfg, self.flow = cfg, flow
+        self.stable = cfg.texture_detail == "stable" and cfg.texture_weight > 0
         self._ref_stats: dict[str, tuple] = {}
+        self._target: tuple[str, dict] | None = None
+
+    def _measure(self, frames, following, render, flow, regions) -> dict[str, tuple[torch.Tensor, ...]]:
+        """Per region, each ``(N,)``: saturation, texture, correlation of the luminance with the render's."""
+        gray = grayscale(frames)
+        sat = saturation(frames)
+        if self.stable:
+            tex = stable_detail(gray, grayscale(following), self.flow(frames, following) if flow is None else flow)
+        else:
+            tex = laplacian_energy(gray)
+        out = {}
+        for name, mask, _ in regions:
+            t = _region_mean(tex, mask)
+            corr = pearson(gray, grayscale(render), mask).clamp(-1, 1)
+            out[name] = (_region_mean(sat, mask), t.clamp_min(0).sqrt() if self.stable else t, corr)
+        return out
 
     def __call__(self, ctx: RewardContext) -> dict[str, float]:
         aux, idx, cfg = ctx.aux, ctx.frame_indices, self.cfg
@@ -88,17 +138,34 @@ class LeakageReward:
             both = [s for s in (obj_stats, scene_stats) if s is not None]
             regions.append(("frame", None, tuple(np.mean(both, axis=0)) if both else None))
 
-        gen_sat, gen_tex = saturation(gen), laplacian_energy(grayscale(gen))
+        following = ctx.frames[ctx.next_indices]
+        measured = self._measure(gen, following, render, ctx.cache.get("gen_flow"), regions)
+        real = None
+        if aux.target_frames is not None:
+            if self._target is None or self._target[0] != aux.sample_id:
+                target = aux.target_frames
+                self._target = (
+                    aux.sample_id,
+                    self._measure(target[idx], target[ctx.next_indices], render, None, regions),
+                )
+            real = self._target[1]
+
         out, totals = {}, []
         weights = (cfg.saturation_weight, cfg.texture_weight, cfg.shading_weight)
-        for name, mask, stats in regions:
-            if stats is None:
+        for name, _, stats in regions:
+            sat, tex, corr = measured[name]
+            if real is not None:
+                # as colorful, as detailed and as unlike the render as the real clip at that moment: no less, no more
+                real_sat, real_tex, real_corr = real[name]
+                s_sat, s_tex = _match(sat, real_sat, 1e-3), _match(tex, real_tex, 1e-4)
+                s_shade = (1 - (corr - real_corr).abs()).clamp(0, 1).mean().item()
+            elif stats is not None:
+                ref_sat, ref_tex, ref_rms = stats
+                s_sat = (sat / max(ref_sat, 1e-3)).clamp(0, 1).mean().item()
+                s_tex = (tex / max(ref_rms if self.stable else ref_tex, 1e-4)).clamp(0, 1).mean().item()
+                s_shade = torch.sqrt(1 - corr**2).mean().item()
+            else:
                 continue
-            ref_sat, ref_tex = stats
-            s_sat = (_region_mean(gen_sat, mask) / max(ref_sat, 1e-3)).clamp(0, 1).mean().item()
-            s_tex = (_region_mean(gen_tex, mask) / max(ref_tex, 1e-4)).clamp(0, 1).mean().item()
-            corr = pearson(grayscale(gen), grayscale(render), mask).clamp(-1, 1)
-            s_shade = torch.sqrt(1 - corr**2).mean().item()
             score = sum(w * s for w, s in zip(weights, (s_sat, s_tex, s_shade), strict=True)) / max(sum(weights), 1e-8)
             out.update(
                 {

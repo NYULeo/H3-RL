@@ -113,6 +113,8 @@ def build(args: ScriptArgs, run_name: str = "") -> tuple[str, str]:
         eval_args = (
             f"--eval-interval {args.eval_interval} --eval-prompt-data h3miles_eval {eval_data} "
             "--n-samples-per-eval-prompt 1 --diffusion-eval-num-steps 20 "
+            # the scores cannot show everything: keep the videos too (same clips and seeds, so runs compare one to one)
+            f"--save-eval-media-dir {args.output_dir}/{run_name}/eval_videos "
         )
     grpo_args = (
         "--advantage-estimator grpo --globalize-reward-std --diffusion-clip-range 1e-4 "

@@ -5,6 +5,10 @@ scene references (plus, when the camera is known, the matching crop of the panor
 When reference poses are known, each reference is weighted by how close its viewpoint is to the frame's
 (``softmax(cos(view_dir) / temperature)``), so a frame is judged against the views it should resemble.
 
+Where the row has the real clip, the similarity is taken to its frame at the same time instead, patch by patch, so the
+right look in the wrong place or at the wrong time does not count. Against the references alone, a video that just
+shows a reference scores best.
+
 Crosstalk is scored directly: the object region looking *more* like the scene references than like the object
 references (and vice versa) is penalized, and so is the gripper/hand region looking like the object.
 """
@@ -33,6 +37,16 @@ def _masked_mean(patches: torch.Tensor, mask: torch.Tensor | None) -> torch.Tens
     return F.normalize(feat, dim=-1)
 
 
+def _aligned(patches: torch.Tensor, target: torch.Tensor, mask: torch.Tensor | None) -> float:
+    """Mean cosine similarity of the patches at the same place, ``(h, w, C)`` each; object and rest count equally."""
+    cos = F.cosine_similarity(patches, target, dim=-1).clamp_min(0)
+    if mask is not None:
+        grid = F.interpolate(mask[None, None].float(), size=cos.shape, mode="area")[0, 0] > 0.5
+        if grid.any() and not grid.all():
+            return float((cos[grid].mean() + cos[~grid].mean()) / 2)
+    return float(cos.mean())
+
+
 def _view_dir(c2w: np.ndarray) -> np.ndarray:
     return np.asarray(c2w)[:3, 2] / (np.linalg.norm(np.asarray(c2w)[:3, 2]) + 1e-8)
 
@@ -51,6 +65,7 @@ class AppearanceReward:
     def __init__(self, cfg: AppearanceRewardConfig, features: FeatureFn):
         self.cfg, self.features = cfg, features
         self._ref_cache: dict[str, torch.Tensor] = {}
+        self._target: tuple[str, torch.Tensor] | None = None  # the versions of a clip are often scored in a row
 
     def _reference_features(self, key: str, refs: list[Reference]) -> torch.Tensor:
         """``(N, C)`` normalized features of references (masked when masks exist); cached per sample."""
@@ -70,6 +85,13 @@ class AppearanceReward:
         scene_refs = self._reference_features(f"{aux.sample_id}/scene", aux.scene_refs) if aux.scene_refs else None
         object_refs = self._reference_features(f"{aux.sample_id}/object", aux.object_refs) if aux.object_refs else None
         _, patches = self.features(ctx.frames[idx])
+        frame_scores = []
+        if aux.target_frames is not None:
+            if self._target is None or self._target[0] != aux.sample_id or len(self._target[1]) != len(idx):
+                self._target = (aux.sample_id, self.features(aux.target_frames[idx])[1])
+            for n, t in enumerate(idx):
+                mask = None if aux.object_mask is None else aux.object_mask[t]
+                frame_scores.append(_aligned(patches[n], self._target[1][n], mask))
 
         obj_scores, scene_scores, crosstalk, hand_pen = [], [], [], []
         for n, t in enumerate(idx):
@@ -125,10 +147,11 @@ class AppearanceReward:
             for s in (mean(obj_scores) if obj_scores else None, mean(scene_scores) if scene_scores else None)
             if s is not None
         ]
-        similarity = float(np.mean(sims)) if sims else 0.0
+        similarity = mean(frame_scores) if frame_scores else float(np.mean(sims)) if sims else 0.0
         total = similarity - cfg.crosstalk_weight * mean(crosstalk) - cfg.hand_weight * mean(hand_pen)
         return {
             "appearance": total,
+            "appearance/frame": mean(frame_scores),
             "appearance/object": mean(obj_scores),
             "appearance/scene": mean(scene_scores),
             "appearance/crosstalk": mean(crosstalk),

@@ -2,10 +2,12 @@
 
     python -m h3miles.tools.check_rewards --data-dir /abs/data/h3 --num 8
 
-For a few clips it scores the real target video and three fakes, one per failure mode the reward is meant to catch:
+For a few clips it scores the real target video and five fakes, one per failure mode the reward is meant to catch:
 
 * ``leak``       the white-model render itself (gray, untextured)             -> leakage should be lower
 * ``copy_paste`` one scene reference held still for the whole clip            -> geometry should be lower
+* ``slideshow``  the first scene reference held still, then a cut to the last   -> geometry should be lower
+* ``grain``      the target blurred, then covered with film grain              -> leakage should be lower
 * ``crosstalk``  the target with scene texture pasted onto the object region  -> appearance should be lower
 
 GRPO only learns from the *order* of the scores, so the check is a win rate: how often the target beats the fake, on the
@@ -29,7 +31,13 @@ from .. import typed_yaml
 from ..data.media import read_video
 from ..rewards.config import load_rewards_config
 
-FAKES = {"leak": "leakage", "copy_paste": "geometry", "crosstalk": "appearance"}
+FAKES = {
+    "leak": "leakage",
+    "copy_paste": "geometry",
+    "slideshow": "geometry",
+    "grain": "leakage",
+    "crosstalk": "appearance",
+}
 OPTIONAL = ("object_mask", "hand_mask", "white_model_depth", "camera_c2w", "panorama", "target_video")
 DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "rewards.yaml"
 
@@ -59,6 +67,17 @@ def _still(path: str, hw: tuple[int, int], frames: int) -> torch.Tensor:
     return x[0, :, None].expand(3, frames, *hw)
 
 
+def _grain(video: torch.Tensor, sigma: float = 12.0) -> torch.Tensor:
+    """Real detail blurred away and replaced by noise that is new in every frame: ``(3, T, H, W)`` uint8."""
+    x = video.permute(1, 0, 2, 3).float()
+    ramp = torch.exp(-(torch.arange(-3, 4).float() ** 2) / (2 * 1.1**2))
+    ramp = (ramp / ramp.sum()).expand(3, 1, 7)
+    x = F.conv2d(F.pad(x, (3, 3, 0, 0), mode="replicate"), ramp[:, :, None], groups=3)
+    x = F.conv2d(F.pad(x, (0, 0, 3, 3), mode="replicate"), ramp[..., None], groups=3)
+    noise = sigma * torch.randn(x.shape[0], 1, *x.shape[-2:], generator=torch.Generator().manual_seed(0))
+    return (x + noise).round().clamp(0, 255).to(torch.uint8).permute(1, 0, 2, 3)
+
+
 def make_variants(meta: dict) -> dict[str, torch.Tensor]:
     """``{name: (3, T, H, W) uint8}``; a fake whose inputs the row lacks is left out."""
 
@@ -71,9 +90,13 @@ def make_variants(meta: dict) -> dict[str, torch.Tensor]:
     still = _still(meta["scene_refs"][0], hw, frames) if meta.get("scene_refs") else None
     if still is not None:
         out["copy_paste"] = still
+    if len(meta.get("scene_refs") or []) > 1:
+        last = _still(meta["scene_refs"][-1], hw, frames)
+        out["slideshow"] = torch.cat([still[:, : frames // 2], last[:, frames // 2 :]], dim=1)
     if meta.get("target_video"):
         target = video(meta["target_video"])
         out["target"] = target
+        out["grain"] = _grain(target)
         if still is not None and meta.get("object_mask"):
             mask = torch.from_numpy(np.load(meta["object_mask"])["masks"].astype(bool))
             t = min(target.shape[1], mask.shape[0], frames)

@@ -34,6 +34,7 @@ class SampleAux:
     scene_refs: list[Reference] = field(default_factory=list)
     object_refs: list[Reference] = field(default_factory=list)
     panorama: torch.Tensor | None = None  # (3, H, W) equirectangular
+    target_frames: torch.Tensor | None = None  # the real clip, (T, 3, H, W) in [0, 1]
 
 
 @dataclass
@@ -41,6 +42,11 @@ class RewardContext:
     aux: SampleAux
     frames: torch.Tensor  # generated (T, 3, H, W) in [0, 1]
     frame_indices: list[int]
+    cache: dict = field(default_factory=dict)  # what one component computed and another can reuse ("gen_flow")
+
+    @property
+    def next_indices(self) -> list[int]:
+        return [min(i + 1, self.frames.shape[0] - 1) for i in self.frame_indices]
 
 
 def frame_indices(num_frames: int, stride: int, max_frames: int) -> list[int]:
@@ -92,7 +98,7 @@ def _poses(value) -> np.ndarray | None:
     return np.asarray(arr, dtype=np.float64).reshape(-1, 4, 4)
 
 
-def load_aux(meta: dict) -> SampleAux:
+def load_aux(meta: dict, use_target: bool = True) -> SampleAux:
     """Build :class:`SampleAux` from a row's ``metadata["h3miles"]`` block (paths are absolute)."""
     aux = SampleAux(
         sample_id=meta["sample_id"],
@@ -121,6 +127,8 @@ def load_aux(meta: dict) -> SampleAux:
         )
     if meta.get("panorama"):
         aux.panorama = _image(meta["panorama"])
+    if use_target and meta.get("target_video"):
+        aux.target_frames = _video_frames(meta["target_video"])
     return aux
 
 
@@ -172,6 +180,9 @@ def fit_aux(aux: SampleAux, num_frames: int, hw: tuple[int, int]) -> SampleAux:
         else F.interpolate(_fit_time(aux.white_depth, num_frames)[:, None], size=hw, mode="nearest")[:, 0],
         camera_c2w=_fit_time(aux.camera_c2w, num_frames),
         object_pose=_fit_time(aux.object_pose, num_frames),
+        target_frames=None
+        if aux.target_frames is None
+        else _resize_video(_fit_time(aux.target_frames, num_frames), hw),
     )
     short = min(hw)
 

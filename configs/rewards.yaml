@@ -4,15 +4,16 @@
 # components that could be computed for the sample (a sample without masks has no hand-region term, ...).
 
 weights:
-  geometry: 1.0     # depth / optical flow / edges of the output vs the white-model render (copy-paste, pose drift)
+  geometry: 2.0     # depth / optical flow / edges of the output vs the white-model render (copy-paste, pose drift)
   appearance: 1.0   # per-region DINOv2 match to the right references, penalty for the wrong ones (crosstalk)
-  leakage: 1.0      # gray, untextured, flat-shaded object regions (white-model leakage)
+  leakage: 0.5      # gray, untextured, flat-shaded object regions (white-model leakage)
   quality: 0.0      # optional external video-quality callable
   vlm: 0.0          # optional VLM judge behind an OpenAI-compatible endpoint
 
 backends: real      # "stub": weight-free stand-ins, for smoke runs only
 frame_stride: 4
 max_frames: 16
+use_target: true    # judge look and detail against the real clip, frame by frame, where the row has one
 resize_short_side: 256
 
 geometry:
@@ -32,6 +33,7 @@ leakage:
   saturation_weight: 1.0
   shading_weight: 1.0
   texture_weight: 1.0
+  texture_detail: stable   # only detail that moves with the scene; "any" also pays for grain and flicker
 
 quality:
   callable: null    # e.g. my_rewards.videoalign:score  ((T,3,H,W) frames in [0,1], caption) -> float

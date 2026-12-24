@@ -46,10 +46,10 @@ class TaskRewardActor:
         torch.set_num_threads(max(1, self.cfg.pool.cpu_threads_per_worker))
         device = torch.device("cuda" if torch.cuda.is_available() and self.cfg.pool.gpus_per_worker > 0 else "cpu")
         self.reward = build_reward(self.cfg, device)
-        self._aux = lru_cache(maxsize=64)(self._load_aux)
+        self._aux = lru_cache(maxsize=8)(self._load_aux)  # a clip is up to 0.8 GB decoded; its versions come together
 
     def _load_aux(self, meta_json: str):
-        return load_aux(json.loads(meta_json))
+        return load_aux(json.loads(meta_json), self.cfg.use_target)
 
     def score_one(self, visual, payload: dict) -> dict[str, float]:
         t0 = time.perf_counter()
